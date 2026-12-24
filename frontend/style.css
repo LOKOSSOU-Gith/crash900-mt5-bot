@@ -1,0 +1,57 @@
+:root {
+  --bg: #0f1218;
+  --card: #181c24;
+  --text: #e6e9ef;
+  --muted: #8a93a6;
+  --accent: #2dd4bf;
+  --danger: #f87171;
+  --border: #2a3040;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+}
+header { padding: 24px; border-bottom: 1px solid var(--border); }
+header h1 { margin: 0; font-size: 22px; }
+.sub { color: var(--muted); margin: 4px 0 0; font-size: 13px; }
+main { max-width: 980px; margin: 0 auto; padding: 24px; display: grid; gap: 16px; }
+.card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 18px;
+}
+.card h2 { margin: 0 0 12px; font-size: 16px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+label { display: flex; flex-direction: column; font-size: 12px; color: var(--muted); gap: 4px; }
+input, select {
+  background: #0b0e14; color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px;
+  padding: 8px 10px; font-size: 14px;
+}
+.row { display: flex; align-items: center; gap: 12px; margin-top: 12px; flex-wrap: wrap; }
+button {
+  border: none; border-radius: 8px; padding: 10px 16px;
+  font-size: 14px; font-weight: 600; cursor: pointer; color: #0b0e14;
+}
+button.primary { background: var(--accent); }
+button.danger { background: var(--danger); }
+button.secondary { background: #3a4255; color: var(--text); }
+button.small { padding: 6px 10px; font-size: 12px; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+.badge {
+  background: #2a3040; color: var(--muted);
+  padding: 6px 10px; border-radius: 999px; font-size: 12px;
+}
+.stats { display: flex; gap: 24px; margin-top: 12px; font-size: 13px; color: var(--muted); }
+.stats span { color: var(--text); font-weight: 600; }
+.log {
+  background: #0b0e14; border: 1px solid var(--border); border-radius: 8px;
+  height: 220px; overflow: auto; padding: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  white-space: pre-wrap;
+}
+.log div { line-height: 1.5; }
