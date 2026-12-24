@@ -1,22 +1,20 @@
-"""Crash 900 Index scalping bot (buy only) controlled over HTTP."""
-import json
+import asyncio
+import logging
 import os
-import threading
-import time
-from pathlib import Path
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-import uvicorn
+from pydantic import BaseModel
 
 from adx import compute_adx, detect_entry
-from mt5_client import MT5Client
+from deriv_client import DerivClient, GRANULARITY_MAP
 
-CONFIG_FILE = Path(os.environ.get("BOT_CONFIG", "/data/bot_config.json"))
-TP_USD = 0.50
-LOT = 0.20
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("deriv-bot")
 
-app = FastAPI()
+app = FastAPI(title="Crash 900 Deriv Bot")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -24,215 +22,181 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-state = {
-    "running": False,
-    "status": "stopped",
-    "config": None,
-    "thread": None,
-    "stop_event": None,
-    "last_error": None,
-    "stats": {"trades": 0, "wins": 0, "losses": 0, "pnl": 0.0},
-    "log": [],
-}
+
+class Config(BaseModel):
+    token: str = ""
+    app_id: int = 1089
+    symbol: str = "CRASH900"
+    timeframe: str = "M1"
+    stake: float = 1.0
+    multiplier: float = 100.0
+    take_profit: float = 0.50
+    stop_loss: float = 1.00
+    adx_period: int = 14
+    adx_low: float = 60.0
+    adx_high: float = 80.0
+    poll_seconds: float = 5.0
+    max_positions: int = 1
 
 
-def log(msg):
-    line = f"{time.strftime('%H:%M:%S')} {msg}"
-    state["log"].append(line)
-    if len(state["log"]) > 500:
-        state["log"] = state["log"][-500:]
-    print(line)
+class StartRequest(BaseModel):
+    config: Optional[Config] = None
 
 
-def load_config():
-    if CONFIG_FILE.exists():
-        try:
-            return json.loads(CONFIG_FILE.read_text())
-        except Exception:
-            return None
-    return None
+class BotState:
+    def __init__(self):
+        self.running = False
+        self.task: Optional[asyncio.Task] = None
+        self.config = Config()
+        self.client: Optional[DerivClient] = None
+        self.trades: List[Dict[str, Any]] = []
+        self.last_signal: Optional[Dict[str, Any]] = None
+        self.last_error: Optional[str] = None
+        self.started_at: Optional[str] = None
+        self.open_contract_id: Optional[str] = None
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "running": self.running,
+            "config": self.config.dict(),
+            "last_signal": self.last_signal,
+            "last_error": self.last_error,
+            "trades": self.trades[-50:],
+            "started_at": self.started_at,
+            "open_contract_id": self.open_contract_id,
+        }
 
 
-def save_config(cfg):
-    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+state = BotState()
 
 
-def run_loop(cfg, stop_event):
-    client = MT5Client(cfg["bridge_url"], cfg["bridge_key"])
-    symbol = cfg.get("symbol", "Crash 900 Index")
-    timeframe = cfg.get("timeframe", "M1")
-    lot = float(cfg.get("lot", LOT))
-    tp_usd = float(cfg.get("tp_usd", TP_USD))
-    sl_usd = float(cfg.get("sl_usd", 1.0))
-    period = int(cfg.get("adx_period", 14))
-    poll = int(cfg.get("poll_seconds", 5))
-
-    state["status"] = "connecting"
-    # wait for bridge
-    for _ in range(60):
-        if stop_event.is_set():
-            return
-        try:
-            h = client.health()
-            if h.get("connected"):
-                break
-        except Exception as e:
-            state["last_error"] = str(e)
-        time.sleep(2)
-    else:
-        state["status"] = "error: bridge not connected"
-        state["running"] = False
+async def run_loop() -> None:
+    state.last_error = None
+    try:
+        client = DerivClient(token=state.config.token, app_id=state.config.app_id)
+        await client.connect()
+        state.client = client
+        log.info("connected to Deriv, account=%s currency=%s", client.account_id, client.currency)
+    except Exception as e:  # noqa: BLE001
+        state.last_error = f"connect failed: {e}"
+        state.running = False
         return
 
+    granularity = GRANULARITY_MAP.get(state.config.timeframe, 60)
     try:
-        client.select_symbol(symbol, True)
-    except Exception as e:
-        log(f"select symbol failed: {e}")
+        while state.running:
+            try:
+                # check open positions
+                portfolio = await client.get_portfolio()
+                open_contracts = [c for c in portfolio if c.get("underlying_symbol") == state.config.symbol
+                                  or c.get("symbol") == state.config.symbol]
+                if open_contracts:
+                    state.open_contract_id = open_contracts[0].get("contract_id")
+                    await asyncio.sleep(state.config.poll_seconds)
+                    continue
+                state.open_contract_id = None
 
-    last_entry_bar_time = None
-    state["status"] = "running"
-    log(f"started: {symbol} {timeframe} lot={lot} tp={tp_usd}")
+                candles = await client.get_candles(state.config.symbol, granularity, 100)
+                if len(candles) < state.config.adx_period + 5:
+                    await asyncio.sleep(state.config.poll_seconds)
+                    continue
 
-    while not stop_event.is_set():
+                closes = [c["close"] for c in candles]
+                highs = [c["high"] for c in candles]
+                lows = [c["low"] for c in candles]
+                pdi, mdi, adx_vals = compute_adx(highs, lows, closes, state.config.adx_period)
+                entry = detect_entry(
+                    pdi, mdi, adx_vals, len(adx_vals) - 1,
+                    level_low=state.config.adx_low,
+                    level_high=state.config.adx_high,
+                )
+                state.last_signal = {
+                    "time": datetime.now(timezone.utc).isoformat(),
+                    "adx": adx_vals[-1] if adx_vals else None,
+                    "pdi": pdi[-1] if pdi else None,
+                    "entry": bool(entry),
+                }
+                if entry:
+                    try:
+                        buy = await client.buy_multup(
+                            symbol=state.config.symbol,
+                            stake=state.config.stake,
+                            multiplier=state.config.multiplier,
+                            take_profit=state.config.take_profit,
+                            stop_loss=state.config.stop_loss,
+                        )
+                        cid = buy.get("contract_id") or buy.get("transaction_id")
+                        trade = {
+                            "time": datetime.now(timezone.utc).isoformat(),
+                            "contract_id": cid,
+                            "stake": state.config.stake,
+                            "take_profit": state.config.take_profit,
+                            "stop_loss": state.config.stop_loss,
+                            "adx": state.last_signal["adx"],
+                        }
+                        state.trades.append(trade)
+                        state.open_contract_id = cid
+                        log.info("bought contract %s", cid)
+                    except Exception as e:  # noqa: BLE001
+                        state.last_error = f"buy failed: {e}"
+                        log.warning("buy failed: %s", e)
+            except Exception as e:  # noqa: BLE001
+                state.last_error = str(e)
+                log.warning("loop error: %s", e)
+            await asyncio.sleep(state.config.poll_seconds)
+    finally:
         try:
-            # manage open positions
-            pos_resp = client.positions(symbol=symbol)
-            positions = pos_resp.get("positions", []) if isinstance(pos_resp, dict) else []
-            open_pos = positions[0] if positions else None
+            await client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        state.client = None
+        state.open_contract_id = None
 
-            if open_pos is not None:
-                profit = float(open_pos.get("profit", 0.0))
-                ticket = open_pos.get("ticket")
-                if profit >= tp_usd:
-                    log(f"TP hit profit={profit:.2f} closing {ticket}")
-                    try:
-                        client.close_position(ticket)
-                        state["stats"]["trades"] += 1
-                        state["stats"]["wins"] += 1
-                        state["stats"]["pnl"] += profit
-                    except Exception as e:
-                        log(f"close failed: {e}")
-                elif profit <= -abs(sl_usd):
-                    log(f"SL hit profit={profit:.2f} closing {ticket}")
-                    try:
-                        client.close_position(ticket)
-                        state["stats"]["trades"] += 1
-                        state["stats"]["losses"] += 1
-                        state["stats"]["pnl"] += profit
-                    except Exception as e:
-                        log(f"close failed: {e}")
-                time.sleep(poll)
-                continue
 
-            # no position: look for entry
-            rates_resp = client.rates(symbol, timeframe=timeframe, count=80)
-            bars = rates_resp.get("rates", []) if isinstance(rates_resp, dict) else []
-            if len(bars) < period * 2 + 2:
-                time.sleep(poll)
-                continue
-
-            # normalize keys
-            norm = []
-            for b in bars:
-                norm.append({
-                    "time": b.get("time"),
-                    "open": b.get("open"),
-                    "high": b.get("high"),
-                    "low": b.get("low"),
-                    "close": b.get("close"),
-                })
-
-            plus_di, minus_di, adx = compute_adx(norm, period=period)
-            i = len(norm) - 2  # last closed bar (last bar may be forming)
-            # use last fully closed bar
-            if i < 1:
-                time.sleep(poll)
-                continue
-
-            bar_time = norm[i].get("time")
-            if last_entry_bar_time == bar_time:
-                time.sleep(poll)
-                continue
-
-            if detect_entry(plus_di, minus_di, adx, i):
-                level = (adx[i] + plus_di[i]) / 2.0
-                log(f"ENTRY signal bar={bar_time} level={level:.1f} ADX={adx[i]:.1f} +DI={plus_di[i]:.1f}")
-                try:
-                    res = client.market_order(symbol, "buy", lot, comment="crash900-adx")
-                    log(f"order result: {res}")
-                    last_entry_bar_time = bar_time
-                except Exception as e:
-                    log(f"order failed: {e}")
-                    state["last_error"] = str(e)
-            time.sleep(poll)
-        except Exception as e:
-            state["last_error"] = str(e)
-            log(f"loop error: {e}")
-            time.sleep(poll)
-
-    state["status"] = "stopped"
-    state["running"] = False
-    log("stopped")
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
 
 
 @app.get("/status")
-def status():
-    return {
-        "running": state["running"],
-        "status": state["status"],
-        "last_error": state["last_error"],
-        "stats": state["stats"],
-        "log": state["log"][-50:],
-        "config": state["config"],
-    }
-
-
-@app.post("/start")
-def start(cfg: dict):
-    if state["running"]:
-        return {"ok": False, "message": "already running"}
-    # merge with saved config
-    saved = load_config() or {}
-    merged = {**saved, **(cfg or {})}
-    state["config"] = merged
-    save_config(merged)
-    # validate required
-    if not merged.get("bridge_url") or not merged.get("bridge_key"):
-        return {"ok": False, "message": "bridge_url and bridge_key required"}
-    se = threading.Event()
-    state["stop_event"] = se
-    state["running"] = True
-    t = threading.Thread(target=run_loop, args=(merged, se), daemon=True)
-    state["thread"] = t
-    t.start()
-    return {"ok": True, "message": "started"}
-
-
-@app.post("/stop")
-def stop():
-    if state["stop_event"] is not None:
-        state["stop_event"].set()
-    state["running"] = False
-    state["status"] = "stopping"
-    return {"ok": True, "message": "stopping"}
+async def status():
+    return state.status()
 
 
 @app.post("/config")
-def set_config(cfg: dict):
-    saved = load_config() or {}
-    merged = {**saved, **(cfg or {})}
-    save_config(merged)
-    state["config"] = merged
-    return {"ok": True, "config": merged}
+async def set_config(cfg: Config):
+    if state.running:
+        raise HTTPException(400, "stop the bot before changing config")
+    state.config = cfg
+    return {"ok": True}
 
 
-@app.get("/config")
-def get_config():
-    cfg = load_config()
-    state["config"] = cfg
-    return {"config": cfg}
+@app.post("/start")
+async def start(req: StartRequest = StartRequest()):
+    if state.running:
+        return {"ok": True, "message": "already running"}
+    if req.config is not None:
+        state.config = req.config
+    if not state.config.token:
+        raise HTTPException(400, "Deriv API token is required")
+    state.running = True
+    state.started_at = datetime.now(timezone.utc).isoformat()
+    state.task = asyncio.ensure_future(run_loop())
+    return {"ok": True}
+
+
+@app.post("/stop")
+async def stop():
+    state.running = False
+    if state.task is not None:
+        try:
+            await asyncio.wait_for(state.task, timeout=10)
+        except asyncio.TimeoutError:
+            state.task.cancel()
+        state.task = None
+    return {"ok": True}
 
 
 if __name__ == "__main__":
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")))

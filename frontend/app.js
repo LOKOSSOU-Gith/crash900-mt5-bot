@@ -1,6 +1,4 @@
-const BOT_URL = "http://localhost:8080";
-
-const fields = ["bridgeUrl","bridgeKey","mt5Login","mt5Password","mt5Server","symbol","timeframe","lot","tpUsd","slUsd","adxPeriod"];
+const fields = ["derivToken","derivAppId","botUrl","symbol","timeframe","stake","multiplier","tpUsd","slUsd","adxPeriod","adxLow","adxHigh"];
 const els = {};
 fields.forEach(f => { els[f] = document.getElementById(f); });
 
@@ -18,17 +16,22 @@ function save() {
 }
 load();
 
+function botUrl() { return (els.botUrl.value || "http://localhost:8080").replace(/\/$/, ""); }
+
 function cfgPayload() {
   const c = save();
   return {
-    bridge_url: c.bridgeUrl,
-    bridge_key: c.bridgeKey,
+    token: c.derivToken,
+    app_id: parseInt(c.derivAppId, 10) || 1089,
     symbol: c.symbol,
     timeframe: c.timeframe,
-    lot: parseFloat(c.lot),
-    tp_usd: parseFloat(c.tpUsd),
-    sl_usd: parseFloat(c.slUsd),
+    stake: parseFloat(c.stake),
+    multiplier: parseFloat(c.multiplier),
+    take_profit: parseFloat(c.tpUsd),
+    stop_loss: parseFloat(c.slUsd),
     adx_period: parseInt(c.adxPeriod, 10),
+    adx_low: parseFloat(c.adxLow),
+    adx_high: parseFloat(c.adxHigh),
   };
 }
 
@@ -40,47 +43,21 @@ function logLine(msg) {
   log.scrollTop = log.scrollHeight;
 }
 
-document.getElementById("testConn").addEventListener("click", async () => {
-  save();
-  const url = els.bridgeUrl.value.replace(/\/$/, "");
-  const key = els.bridgeKey.value;
-  const badge = document.getElementById("connStatus");
-  try {
-    const r = await fetch(url + "/health");
-    const j = await r.json();
-    if (j.connected) {
-      badge.textContent = "connecte (session " + j.session + ")";
-      badge.style.color = "#2dd4bf";
-    } else {
-      badge.textContent = "bridge up, terminal non connecte";
-      badge.style.color = "#fbbf24";
-    }
-    // try account
-    try {
-      const ar = await fetch(url + "/account", { headers: { "X-API-Key": key } });
-      if (ar.ok) {
-        const a = await ar.json();
-        logLine("Compte: " + a.login + " " + a.server + " balance=" + a.balance);
-      }
-    } catch (e) {}
-  } catch (e) {
-    badge.textContent = "erreur: " + e.message;
-    badge.style.color = "#f87171";
-  }
+document.getElementById("clearLog").addEventListener("click", () => {
+  document.getElementById("log").innerHTML = "";
 });
 
 document.getElementById("play").addEventListener("click", async () => {
   const payload = cfgPayload();
   logLine("Demarrage du robot...");
   try {
-    // save config to bot
-    await fetch(BOT_URL + "/config", {
+    await fetch(botUrl() + "/config", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    const r = await fetch(BOT_URL + "/start", {
+    const r = await fetch(botUrl() + "/start", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ config: payload }),
     });
     const j = await r.json();
     logLine(j.message || JSON.stringify(j));
@@ -89,13 +66,13 @@ document.getElementById("play").addEventListener("click", async () => {
       document.getElementById("botStatus").style.color = "#2dd4bf";
     }
   } catch (e) {
-    logLine("Erreur bot: " + e.message + " (le service bot tourne-t-il sur " + BOT_URL + " ?)");
+    logLine("Erreur bot: " + e.message + " (le service bot tourne-t-il sur " + botUrl() + " ?)");
   }
 });
 
 document.getElementById("stop").addEventListener("click", async () => {
   try {
-    const r = await fetch(BOT_URL + "/stop", { method: "POST" });
+    const r = await fetch(botUrl() + "/stop", { method: "POST" });
     const j = await r.json();
     logLine(j.message || JSON.stringify(j));
     document.getElementById("botStatus").textContent = "arrete";
@@ -105,26 +82,17 @@ document.getElementById("stop").addEventListener("click", async () => {
   }
 });
 
-document.getElementById("clearLog").addEventListener("click", () => {
-  document.getElementById("log").innerHTML = "";
-});
-
-// poll status
 async function poll() {
   try {
-    const r = await fetch(BOT_URL + "/status");
+    const r = await fetch(botUrl() + "/status");
     if (r.ok) {
       const j = await r.json();
-      document.getElementById("botStatus").textContent = j.status || (j.running ? "en marche" : "arrete");
-      const s = j.stats || {};
-      document.getElementById("statTrades").textContent = s.trades ?? 0;
-      document.getElementById("statWins").textContent = s.wins ?? 0;
-      document.getElementById("statLosses").textContent = s.losses ?? 0;
-      document.getElementById("statPnl").textContent = (s.pnl ?? 0).toFixed(2);
-      if (Array.isArray(j.log)) {
-        const logEl = document.getElementById("log");
-        // only append new lines
-        // simple: rebuild tail
+      document.getElementById("botStatus").textContent = j.running ? "en marche" : "arrete";
+      document.getElementById("botStatus").style.color = j.running ? "#2dd4bf" : "#8a93a6";
+      document.getElementById("statTrades").textContent = (j.trades || []).length;
+      document.getElementById("statOpen").textContent = j.open_contract_id || "-";
+      if (j.last_error) {
+        // show once
       }
     }
   } catch (e) {}

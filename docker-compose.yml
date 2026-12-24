@@ -1,52 +1,13 @@
-# Prerequisite: clone meta-docker next to this file's backend:
-#   git clone https://github.com/marketcalls/meta-docker.git backend/meta-docker
-# Then: docker compose up --build -d
+version: "3.8"
+
 services:
-  mt5:
-    build:
-      context: ./backend/meta-docker
-      dockerfile: docker/Dockerfile
-    image: metasdk-mt5
-    platform: linux/amd64
-    container_name: metasdk-mt5
-    environment:
-      - TZ=${TZ:-UTC}
-      - BRIDGE_HOST=0.0.0.0
-      - BRIDGE_PORT=8001
-      - BRIDGE_GRPC_PORT=8002
-      - BRIDGE_KEYS_FILE=/data/api_keys.json
-      - BRIDGE_API_KEY=${BRIDGE_API_KEY:-}
-      - MT5_LOGIN=${MT5_LOGIN:-}
-      - MT5_PASSWORD=${MT5_PASSWORD:-}
-      - MT5_SERVER=${MT5_SERVER:-}
-      - MT5_PORTABLE=1
-      - BRIDGE_ALLOW_OPEN=${BRIDGE_ALLOW_OPEN:-0}
-    ports:
-      - "${BIND_ADDR:-127.0.0.1}:8001:8001"
-      - "${BIND_ADDR:-127.0.0.1}:8002:8002"
-      - "${BIND_ADDR:-127.0.0.1}:6080:6080"
-    volumes:
-      - mt5_data:/config
-      - bridge_data:/data
-    restart: unless-stopped
-
   bot:
-    build:
-      context: ./backend/bot
-      dockerfile: Dockerfile
-    image: crash900-bot
-    container_name: crash900-bot
-    environment:
-      - BOT_CONFIG=/data/bot_config.json
-    ports:
-      - "${BIND_ADDR:-127.0.0.1}:8080:8080"
-    volumes:
-      - bot_data:/data
-    depends_on:
-      - mt5
+    build: ./backend/bot
+    container_name: crash900-deriv-bot
     restart: unless-stopped
-
-volumes:
-  mt5_data:
-  bridge_data:
-  bot_data:
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+    # MT5 is no longer needed (Deriv API). To re-enable MT5, add the mt5
+    # service from backend/meta-docker and set BRIDGE_URL accordingly.
