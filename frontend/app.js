@@ -22,7 +22,7 @@ function cfgPayload() {
   const c = save();
   return {
     token: c.derivToken,
-    app_id: c.derivAppId || "350SFnfwAAEIvsmFPei4L",
+    app_id: c.derivAppId || "1089",
     symbol: c.symbol,
     timeframe: c.timeframe,
     stake: parseFloat(c.stake),
