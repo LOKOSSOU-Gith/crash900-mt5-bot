@@ -177,6 +177,11 @@ async def run_loop() -> None:
         state.open_contract_id = None
 
 
+@app.get("/")
+async def root():
+    return {"status": "ok", "service": "crash900-deriv-bot"}
+
+
 @app.get("/health")
 async def health():
     return {"status": "ok"}
