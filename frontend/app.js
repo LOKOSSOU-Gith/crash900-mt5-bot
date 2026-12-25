@@ -1,4 +1,4 @@
-const fields = ["derivToken","derivAppId","botUrl","symbol","timeframe","stake","multiplier","tpUsd","slUsd","adxPeriod","adxLow","adxHigh"];
+const fields = ["derivToken","derivAppId","botUrl","accountMode","symbol","timeframe","stake","multiplier","tpUsd","slUsd","adxPeriod","adxLow","adxHigh"];
 const els = {};
 fields.forEach(f => { els[f] = document.getElementById(f); });
 
@@ -16,13 +16,14 @@ function save() {
 }
 load();
 
-function botUrl() { return (els.botUrl.value || "http://localhost:8080").replace(/\/$/, ""); }
+function botUrl() { return (els.botUrl.value || "https://crash900-mt5-bot-1.onrender.com").replace(/\/$/, ""); }
 
 function cfgPayload() {
   const c = save();
   return {
     token: c.derivToken,
     app_id: c.derivAppId || "1089",
+    account_mode: c.accountMode || "demo",
     symbol: c.symbol,
     timeframe: c.timeframe,
     stake: parseFloat(c.stake),
@@ -49,7 +50,7 @@ document.getElementById("clearLog").addEventListener("click", () => {
 
 document.getElementById("play").addEventListener("click", async () => {
   const payload = cfgPayload();
-  logLine("Demarrage du robot...");
+  logLine("Demarrage du robot en mode " + (payload.account_mode || "demo") + "...");
   try {
     await fetch(botUrl() + "/config", {
       method: "POST", headers: { "Content-Type": "application/json" },

@@ -26,6 +26,7 @@ app.add_middleware(
 class Config(BaseModel):
     token: str = "pat_73430369c0e414dda401c632ab6906ef43a9350bddaac96b97b0fb4543b339bc"
     app_id: Any = 1089
+    account_mode: str = "demo"
     symbol: str = "CRASH900"
     timeframe: str = "M1"
     stake: float = 1.0
@@ -59,6 +60,7 @@ class BotState:
         return {
             "running": self.running,
             "config": self.config.dict(),
+            "account_mode": self.config.account_mode,
             "last_signal": self.last_signal,
             "last_error": self.last_error,
             "trades": self.trades[-50:],
