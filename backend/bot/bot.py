@@ -24,7 +24,7 @@ app.add_middleware(
 
 
 class Config(BaseModel):
-    token: str = ""
+    token: str = "350SFnfwAAEIvsmFPei4L"
     app_id: int = 1089
     symbol: str = "CRASH900"
     timeframe: str = "M1"
@@ -68,6 +68,30 @@ class BotState:
 
 
 state = BotState()
+
+
+async def self_ping_loop() -> None:
+    """Ping the service itself periodically to keep Render (free tier) awake."""
+    import httpx
+
+    url = os.getenv("RENDER_EXTERNAL_URL") or os.getenv("SELF_URL")
+    if not url:
+        port = os.getenv("PORT", "8080")
+        url = f"http://127.0.0.1:{port}"
+    url = url.rstrip("/") + "/health"
+    async with httpx.AsyncClient(timeout=10) as client:
+        while True:
+            await asyncio.sleep(13 * 60)
+            try:
+                r = await client.get(url)
+                log.info("self-ping %s -> %s", url, r.status_code)
+            except Exception as e:  # noqa: BLE001
+                log.warning("self-ping failed: %s", e)
+
+
+@app.on_event("startup")
+async def _on_startup():
+    asyncio.ensure_future(self_ping_loop())
 
 
 async def run_loop() -> None:

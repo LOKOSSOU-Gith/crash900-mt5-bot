@@ -28,7 +28,7 @@ GRANULARITY_MAP = {
 class DerivClient:
     """Minimal async WebSocket client for the Deriv API."""
 
-    def __init__(self, token: str, app_id: int = DEFAULT_APP_ID, ws_url: str = DEFAULT_WS_URL):
+    def __init__(self, token: str, app_id: Any = DEFAULT_APP_ID, ws_url: str = DEFAULT_WS_URL):
         self.token = token
         self.app_id = app_id
         self.ws_url = f"{ws_url}?app_id={app_id}"
@@ -36,12 +36,14 @@ class DerivClient:
         self._req_id = 0
         self._pending: Dict[int, asyncio.Future] = {}
         self._recv_task: Optional[asyncio.Task] = None
+        self._keepalive_task: Optional[asyncio.Task] = None
         self.currency = "USD"
         self.account_id: Optional[str] = None
 
     async def connect(self) -> None:
         self.ws = await websockets.connect(self.ws_url, ping_interval=20, ping_timeout=20)
         self._recv_task = asyncio.ensure_future(self._recv_loop())
+        self._keepalive_task = asyncio.ensure_future(self._keepalive_loop())
         auth = await self.authorize()
         if not auth.get("authorize"):
             raise RuntimeError(f"Deriv authorize failed: {auth}")
@@ -141,7 +143,26 @@ class DerivClient:
             return []
         return (r.get("profit_table") or {}).get("transactions", []) or []
 
+    async def _keepalive_loop(self) -> None:
+        """Send an application-level ping to Deriv every 30s to keep the WS alive."""
+        try:
+            while self.ws is not None:
+                await asyncio.sleep(30)
+                if self.ws is None:
+                    break
+                try:
+                    await self._send({"ping": 1}, timeout=10)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("deriv keepalive ping failed: %s", e)
+        except asyncio.CancelledError:
+            pass
+
+    async def ping(self) -> Dict[str, Any]:
+        return await self._send({"ping": 1})
+
     async def close(self) -> None:
+        if self._keepalive_task and not self._keepalive_task.done():
+            self._keepalive_task.cancel()
         if self._recv_task and not self._recv_task.done():
             self._recv_task.cancel()
         if self.ws is not None:
